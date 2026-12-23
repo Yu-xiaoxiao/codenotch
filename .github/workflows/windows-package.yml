@@ -22,9 +22,6 @@ on:
 
 jobs:
   package:
-    # workflow_dispatch is let through so a fork can try the installer before
-    # opening a pull request; every other trigger only runs here.
-    if: github.repository == 'vinzdg/codenotch' || github.event_name == 'workflow_dispatch'
     name: NSIS installer
     # Only the release step writes anything; `gh release upload` fails without it.
     permissions:

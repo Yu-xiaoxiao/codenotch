@@ -137,14 +137,18 @@ fn parse_quota(text: &str) -> Result<Vec<LimitWindow>, String> {
         if !remaining.is_finite() || !(0.0..=100.0).contains(&remaining) {
             return Err("Quota percentage is out of range".into());
         }
-        let reset = parse_reset_time(reset)?;
-        // agy 1.5.16 prints an untouched lane (100% left, no window started) with the Unix epoch,
-        // `1970-01-01T00:00:00Z`, as its reset. That lane has no reset yet, not a bad one; failing
-        // here threw away the whole reading, the lanes that are in use included.
-        let resets_at = match reset {
-            0 if remaining == 100.0 => None,
-            r if r > 0 => Some(r as u64),
-            _ => return Err("Invalid quota reset time".into()),
+        // Newer agy builds can print a valid percentage with an empty reset column (even on an
+        // in-use lane such as "Claude and GPT models\tWeekly Limit Remaining\t66%\t"), while
+        // agy 1.5.16 prints an untouched lane (100% left) with the Unix epoch `1970-01-01T00:00:00Z`.
+        // Neither should void the whole reading or discard lanes that do carry a reset timestamp.
+        let resets_at = if reset.trim().is_empty() {
+            None
+        } else {
+            match parse_reset_time(reset)? {
+                0 if remaining == 100.0 => None,
+                r if r > 0 => Some(r as u64),
+                _ => return Err("Invalid quota reset time".into()),
+            }
         };
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
         if label.to_lowercase().contains("argon") {
@@ -732,6 +736,26 @@ mod tests {
         // A row without % that does not say `disabled` is still a bad reading
         let bad = text.replace("disabled", "garbage");
         assert_eq!(parse_quota(&bad).unwrap_err(), "Invalid CLI quota row");
+    }
+
+    #[test]
+    fn test_parse_quota_blank_reset_column_on_active_lane() {
+        // Newer agy builds can omit the reset timestamp on Claude/GPT lanes even when < 100% remaining
+        let text = "Gemini Models\tWeekly Limit Remaining\t37%\t2026-12-27T07:42:13Z\nGemini Models\tFive Hour Limit Remaining\t72%\t2026-12-23T07:00:42Z\nClaude and GPT models\tWeekly Limit Remaining\t66%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n";
+        let windows = parse_quota(text).expect("blank reset column must not void the reading");
+        assert_eq!(windows.len(), 4);
+        assert_eq!(windows[0].id, "Gemini Models Five Hour Limit");
+        assert!((windows[0].used - 0.28).abs() < 1e-5);
+        assert!(windows[0].resets_at.is_some());
+        assert_eq!(windows[1].id, "Gemini Models Weekly Limit");
+        assert!((windows[1].used - 0.63).abs() < 1e-5);
+        assert!(windows[1].resets_at.is_some());
+        assert_eq!(windows[2].id, "Claude and GPT models Five Hour Limit");
+        assert_eq!(windows[2].used, 0.0);
+        assert_eq!(windows[2].resets_at, None);
+        assert_eq!(windows[3].id, "Claude and GPT models Weekly Limit");
+        assert!((windows[3].used - 0.34).abs() < 1e-5);
+        assert_eq!(windows[3].resets_at, None);
     }
 
     #[test]
